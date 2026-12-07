@@ -185,6 +185,14 @@
   <div class="selBar"><button class="btn" id="selCancel">취소</button><button class="btn primary" id="selRead" disabled>이 영역 읽기</button></div>
 </div>
 
+<!-- 앨범 사진에서 코드 고르기 -->
+<div id="ims" class="overlay">
+  <div class="obar"><button class="iconbtn" id="imsX" aria-label="닫기"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div class="ttl" style="color:#fff">사진에서 코드 읽기</div><span style="width:38px"></span></div>
+  <div id="imsStage"><div id="imsWrap"><img id="imsImg" alt=""><svg id="imsSvg" preserveAspectRatio="none"></svg><div id="imsRect" class="hidden"></div></div></div>
+  <div id="imsMsg"></div>
+  <div class="selBar"><button class="btn" id="imsAll">전체 해제</button><button class="btn" id="imsCancel">취소</button><button class="btn primary" id="imsRead" disabled>읽기</button></div>
+</div>
+
 <!-- 상세 보기 -->
 <div id="viewer" class="overlay">
   <div class="obar vbar">

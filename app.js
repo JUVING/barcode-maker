@@ -625,9 +625,10 @@ async function detectAll(canvas){
 }
 let photoBusy = false;
 $('pScan').onclick = () => { if (NATIVE) return AndroidBridge.scanPhoto(true); if (!photoBusy) $('cam3').click(); };
-$('pGal').onclick = () => { if (NATIVE) return AndroidBridge.scanPhoto(false); if (!photoBusy) $('gal3').click(); };
+$('pGal').onclick = () => { if (NATIVE && !AndroidBridge.detectImage) return AndroidBridge.scanPhoto(false); if (!photoBusy) $('gal3').click(); };
 $('cam3').onchange = $('gal3').onchange = async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = ''; if (!f || photoBusy) return;
+  if (NATIVE && AndroidBridge.detectImage && e.target.id === 'gal3') return openImgScan(f);          // 앨범: 코드 위치를 표시해 고르는 화면
   photoBusy = true; stopScan(); toast('사진에서 코드를 찾는 중…', 30000);
   try {
     const img = await loadImage(f), sc = Math.min(1, 3200 / Math.max(img.width, img.height));
@@ -1013,4 +1014,109 @@ if ('serviceWorker' in navigator && !NATIVE && location.protocol.indexOf('http')
   if (window.visualViewport) visualViewport.addEventListener('resize', onSize);
   v.addEventListener('transitionend', onSize);
   document.addEventListener('visibilitychange', () => { if (document.hidden) { kbLow = 0; v.classList.remove('editing'); } });
+})();
+
+
+/* ===== 앨범 사진에서 코드 고르기: 자동으로 코드 위치를 표시 → 눌러서 선택/해제, ×로 지우기, 빈 곳을 드래그하면 그 영역을 읽기 ===== */
+const IMS = { cv: null, W: 0, H: 0, items: [], busy: false, seq: 0, drag: null };
+function imsAsk(canvas, ox, oy, sc){                                       // 네이티브에 사진(조각)을 보내 코드와 위치를 받음. 좌표는 원본 사진 기준으로 되돌림
+  return new Promise((res, rej) => {
+    window.__imgDetect = j => {
+      try {
+        const o = JSON.parse(j); if (o.error) return rej(new Error(o.error));
+        res((o.codes || []).map(c => ({ text: c.text, format: c.format, pts: c.pts.map((v, i) => (i % 2 ? v / sc + oy : v / sc + ox)) })));
+      } catch(e){ rej(e); }
+    };
+    AndroidBridge.detectImage(canvas.toDataURL('image/jpeg', .92).split(',')[1]);
+  });
+}
+const imsCenter = c => [(c.pts[0] + c.pts[2] + c.pts[4] + c.pts[6]) / 4, (c.pts[1] + c.pts[3] + c.pts[5] + c.pts[7]) / 4];
+const imsSize = c => Math.max(Math.abs(c.pts[2] - c.pts[0]), Math.abs(c.pts[3] - c.pts[1]), Math.abs(c.pts[4] - c.pts[0]), Math.abs(c.pts[5] - c.pts[1]), 8);
+function imsAdd(list){
+  let n = 0;
+  list.forEach(c => {
+    const [cx, cy] = imsCenter(c);
+    if (IMS.items.some(o => o.text === c.text && Math.hypot(imsCenter(o)[0] - cx, imsCenter(o)[1] - cy) < imsSize(o) * 0.7)) return;
+    IMS.items.push(Object.assign({ id: ++IMS.seq, sel: true }, c)); n++;
+  });
+  return n;
+}
+async function openImgScan(file){
+  try {
+    const img = await loadImage(file), sc = Math.min(1, 2400 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    IMS.cv = c; IMS.W = c.width; IMS.H = c.height; IMS.items = []; IMS.busy = true; IMS.drag = null;
+    $('imsImg').src = c.toDataURL('image/jpeg', .9);
+    $('imsSvg').setAttribute('viewBox', '0 0 ' + IMS.W + ' ' + IMS.H);
+    imsDraw(); imsMsg('코드를 찾는 중…');
+    openOverlay('ims');
+    try { imsAdd(await imsAsk(c, 0, 0, 1)); } catch(e){ imsMsg('코드를 찾지 못했어요: ' + e.message); }
+    IMS.busy = false; imsDraw();
+    if (!IMS.items.length) imsMsg('자동으로 찾지 못했어요. 코드가 있는 곳을 손가락으로 드래그해 보세요');
+  } catch(err){ IMS.busy = false; toast('사진을 열지 못했어요'); }
+}
+function imsMsg(t){ $('imsMsg').textContent = t; }
+function imsDraw(){
+  const svg = $('imsSvg'), img = $('imsImg'), k = IMS.W / Math.max(1, img.clientWidth || IMS.W), sw = Math.max(2, 2.5 * k);
+  svg.style.setProperty('--sw', sw);
+  svg.replaceChildren();
+  IMS.items.forEach(c => {
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.setAttribute('class', 'cd' + (c.sel ? '' : ' off')); g.dataset.id = c.id;
+    const poly = document.createElementNS(g.namespaceURI, 'polygon'); poly.setAttribute('points', [0, 2, 4, 6].map(k => c.pts[k] + ',' + c.pts[k + 1]).join(' ')); g.append(poly);
+    const xs = [c.pts[0], c.pts[2], c.pts[4], c.pts[6]], ys = [c.pts[1], c.pts[3], c.pts[5], c.pts[7]];
+    const bx = Math.min(...xs), by = Math.min(...ys), r = 13 * k;
+    const x = document.createElementNS(g.namespaceURI, 'g'); x.setAttribute('class', 'x'); x.dataset.del = c.id;
+    const ci = document.createElementNS(g.namespaceURI, 'circle'); ci.setAttribute('cx', bx); ci.setAttribute('cy', by); ci.setAttribute('r', r);
+    const tx = document.createElementNS(g.namespaceURI, 'text'); tx.setAttribute('x', bx); tx.setAttribute('y', by); tx.setAttribute('font-size', r * 1.4); tx.textContent = '×';
+    x.append(ci, tx); g.append(x);
+    svg.append(g);
+  });
+  const n = IMS.items.length, m = IMS.items.filter(c => c.sel).length;
+  $('imsRead').disabled = !m || IMS.busy; $('imsRead').textContent = m ? '읽기 (' + m + '개)' : '읽기';
+  $('imsAll').textContent = m === n && n ? '전체 해제' : '전체 선택'; $('imsAll').disabled = !n;
+  if (!IMS.busy && n) imsMsg(n + '개를 찾았어요. 표시를 누르면 선택/해제, ×는 지우기예요. 빠진 코드는 그 부분을 드래그하세요');
+}
+(function(){
+  const wrap = $('imsWrap');
+  const pos = e => { const r = wrap.getBoundingClientRect(); return [Math.max(0, Math.min(r.width, e.clientX - r.left)), Math.max(0, Math.min(r.height, e.clientY - r.top)), r]; };
+  wrap.addEventListener('pointerdown', e => {
+    if (IMS.busy) return;
+    const del = e.target.closest && e.target.closest('[data-del]'), g = e.target.closest && e.target.closest('.cd');
+    if (del) { IMS.items = IMS.items.filter(c => c.id !== +del.dataset.del); imsDraw(); return; }       // × : 지우기
+    if (g) { const c = IMS.items.find(o => o.id === +g.dataset.id); if (c) { c.sel = !c.sel; imsDraw(); } return; }   // 표시: 선택/해제
+    const [x, y] = pos(e); IMS.drag = { x0: x, y0: y, x, y, id: e.pointerId };
+    try { wrap.setPointerCapture(e.pointerId); } catch(_){}
+  });
+  wrap.addEventListener('pointermove', e => {
+    const d = IMS.drag; if (!d) return;
+    const [x, y] = pos(e); d.x = x; d.y = y;
+    const R = $('imsRect'); R.classList.remove('hidden');
+    Object.assign(R.style, { left: Math.min(x, d.x0) + 'px', top: Math.min(y, d.y0) + 'px', width: Math.abs(x - d.x0) + 'px', height: Math.abs(y - d.y0) + 'px' });
+  });
+  const end = async e => {
+    const d = IMS.drag; if (!d) return; IMS.drag = null; $('imsRect').classList.add('hidden');
+    const w = Math.abs(d.x - d.x0), h = Math.abs(d.y - d.y0);
+    if (w < 24 || h < 24) return;                                             // 너무 작은 드래그는 무시
+    const r = wrap.getBoundingClientRect(), k = IMS.W / r.width;
+    let rx = Math.min(d.x, d.x0) * k, ry = Math.min(d.y, d.y0) * k, rw = w * k, rh = h * k;
+    const mx = rw * 0.12, my = rh * 0.12;                                     // 가장자리에 걸친 코드를 위해 조금 넓게
+    rx = Math.max(0, rx - mx); ry = Math.max(0, ry - my); rw = Math.min(IMS.W - rx, rw + 2 * mx); rh = Math.min(IMS.H - ry, rh + 2 * my);
+    const up = Math.max(1, Math.min(3, 900 / Math.max(rw, rh)));              // 작은 영역은 키워서 읽음
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(rw * up)); c.height = Math.max(1, Math.round(rh * up));
+    c.getContext('2d').drawImage(IMS.cv, rx, ry, rw, rh, 0, 0, c.width, c.height);
+    IMS.busy = true; imsDraw(); imsMsg('이 영역을 읽는 중…');
+    let added = 0;
+    try { added = imsAdd(await imsAsk(c, rx, ry, up)); } catch(err){ toast('읽지 못했어요: ' + err.message, 3000); }
+    IMS.busy = false; imsDraw();
+    if (added) toast(added + '개를 더 찾았어요', 1800); else toast('이 영역에서 새 코드를 찾지 못했어요. 코드가 더 크게 들어오게 드래그해 보세요', 3200);
+  };
+  wrap.addEventListener('pointerup', end); wrap.addEventListener('pointercancel', () => { IMS.drag = null; $('imsRect').classList.add('hidden'); });
+  $('imsAll').onclick = () => { const all = IMS.items.length && IMS.items.every(c => c.sel); IMS.items.forEach(c => c.sel = !all); imsDraw(); };
+  $('imsX').onclick = $('imsCancel').onclick = () => { if (!IMS.busy) closeOverlay(); };
+  $('imsRead').onclick = () => {
+    const sel = IMS.items.filter(c => c.sel); if (!sel.length || IMS.busy) return;
+    haptic(); closeOverlayThen(() => showResults(sel.map(c => ({ text: c.text, fmt: c.format })), '스캔'));
+  };
+  window.addEventListener('resize', () => { if ($('ims').classList.contains('on')) imsDraw(); });
 })();
